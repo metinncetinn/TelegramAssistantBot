@@ -10,7 +10,7 @@
 - **Hava Durumu** — OpenWeather API entegrasyonu
 - **Hatırlatıcılar** — Tek seferlik veya tekrarlayan reminders
 - **Resim Üretimi** — Hugging Face FLUX.1 modeli ile AI resim oluşturma
-- **Wake-on-LAN** — Bilgisayarı uzaktan açma
+- **Wake-on-LAN** — Bilgisayarı uzaktan açma (kimlik doğrulamalı API)
 
 ### 🤖 Telegram Bot
 - Telegram üzerinden portföy sorgulama
@@ -21,8 +21,8 @@
 ### 🔒 Güvenlik
 - ✅ Environment variables ile credential management
 - ✅ Pydantic validators ile strict input validation
-- ✅ Atomic file operations ile race condition önleme
-- ✅ API caching ile DDoS koruma
+- ✅ JSON dosyalarında atomik dosya değiştirme
+- ✅ API caching ile upstream çağrılarını azaltma
 - ✅ Comprehensive error handling
 
 ---
@@ -43,6 +43,8 @@ nano .env  # Gerekli değerleri girin
 
 **Gerekli değişkenler:**
 - `TELEGRAM_TOKEN` (Telegram Bot API)
+- `TELEGRAM_ALLOWED_USER_IDS` (Bot komutlarına izin verilecek Telegram kullanıcı ID'leri; virgülle ayrılabilir)
+- `USER_LOGIN` ve `USER_PASSWORD` (Dashboard girişi)
 - `OPENWEATHER_API_KEY` (openweathermap.org)
 - `HUGGINGFACE_TOKEN` (Resim üretimi için - opsiyonel)
 - `WOL_MAC_ADDRESS` (Bilgisayarın MAC adresi - opsiyonel)
@@ -57,9 +59,9 @@ pip install -r requirements.txt
 ### 4. Sunucuyu başlatın
 ```bash
 # Development
-uvicorn main:app --host 0.0.0.0 --port 8000
+uvicorn main:app --host 127.0.0.1 --port 8000
 
-# Veya tarayıcıda açın: http://localhost:8000
+# Tarayıcıda açın: http://localhost:8000
 ```
 
 ---
@@ -101,7 +103,7 @@ pi-dashboard/
 | **Backend** | FastAPI + Uvicorn |
 | **Frontend** | Vanilla HTML/CSS/JS |
 | **Bot** | python-telegram-bot |
-| **Database** | JSON + Atomic operations |
+| **Database** | JSON files |
 | **APIs** | Altinkaynak, OpenWeather, TEFAS, HuggingFace |
 | **Deployment** | Systemd (Linux/RPi) |
 
@@ -116,8 +118,8 @@ pi-dashboard/
 
 ### Funds
 - `GET /api/funds` — Yatırım fonları
-- `POST /api/funds` — Fon ekle
-- `DELETE /api/funds/{kod}` — Fon sil
+- `POST /api/funds/add` — Fon ekle
+- `POST /api/funds/remove` — Fon çıkar
 
 ### Weather
 - `GET /api/weather` — Hava durumu
@@ -127,8 +129,7 @@ pi-dashboard/
 - `POST /api/generate-image` — AI resim üretimi
 
 ### System
-- `GET /api/health` — Sunucu durumu
-- `GET /api/config` — Konfigürasyon
+- `GET /api/system` — Sunucu durumu
 
 ---
 
@@ -138,7 +139,7 @@ pi-dashboard/
 - ✅ Hardcoded token'lar kaldırıldı → .env sistemi
 - ✅ Input validation eklendi (Pydantic)
 - ✅ Error handling iyileştirildi
-- ✅ Atomic file writes (race condition fix)
+- ✅ Atomic file replacement (concurrent updates still require locking)
 
 ### Performance
 - ✅ API Caching (kur: 5 min, hava: 10 min)
@@ -211,4 +212,4 @@ MIT License — Özgürce kullanabilirsiniz
 
 **Version**: 2.0.0 (Professional Edition)  
 **Last Updated**: 2024-06-11  
-**Status**: Production Ready ✅
+**Status**: Kullanım öncesi güvenlik ve dağıtım ayarlarını kontrol edin.

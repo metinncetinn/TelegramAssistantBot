@@ -17,6 +17,8 @@ nano .env  # Veya vim/editor ile açıp değerleri girin
 **Gerekli değişkenler:**
 - `TELEGRAM_TOKEN`: Telegram Bot API token'ınız
 - `TELEGRAM_CHAT_ID`: Mesaj göndereceğiniz chat ID'si
+- `TELEGRAM_ALLOWED_USER_IDS`: Bot komutlarına izin verilecek Telegram kullanıcı ID'leri (virgülle ayrılabilir)
+- `USER_LOGIN` ve `USER_PASSWORD`: Dashboard kullanıcı adı ve şifresi
 - `OPENWEATHER_API_KEY`: openweathermap.org'dan API anahtarı
 - `HUGGINGFACE_TOKEN`: huggingface.co'dan token (resim üretimi için)
 - `WOL_MAC_ADDRESS`: Uyanması gereken bilgisayarın MAC adresi (xx:xx:xx:xx:xx:xx formatında)
@@ -51,7 +53,7 @@ Type=notify
 User=pi
 WorkingDirectory=/home/pi/pi-dashboard
 Environment="PATH=/home/pi/pi-dashboard/venv/bin"
-ExecStart=/home/pi/pi-dashboard/venv/bin/uvicorn main:app --host 0.0.0.0 --port 8000
+ExecStart=/home/pi/pi-dashboard/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=10
 
@@ -81,13 +83,22 @@ Chat ID'sini bulmak:
 - Ardından şu URL'yi tarayıcıda açın: `https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates`
 - `chat.id` değerini kopyalayıp `.env`'e yapıştırın
 
-## 🌍 Nginx ile Ters Proxy (Opsiyonel)
+## 🌍 Nginx ile Ters Proxy
+
+Dashboard kimlik doğrulaması HTTP Basic kullandığından dış ağdan erişimde TLS zorunludur. Önce TLS sertifikası edinin (ör. Let's Encrypt), sonra Nginx'i HTTPS için yapılandırın. Uvicorn'u doğrudan internete açmayın.
 
 ```nginx
 server {
     listen 80;
     server_name your-domain.com;
+    return 301 https://$host$request_uri;
+}
 
+server {
+    listen 443 ssl;
+    server_name your-domain.com;
+    ssl_certificate /etc/letsencrypt/live/your-domain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/your-domain.com/privkey.pem;
     location / {
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
@@ -116,10 +127,12 @@ https://your-domain.com
 
 ## 🔒 Güvenlik
 
+- Dashboard ve API, `USER_LOGIN` / `USER_PASSWORD` ile HTTP Basic kimlik doğrulaması kullanır. Kimlik bilgilerini HTTP üzerinden göndermeyin; dış ağ erişimi için TLS kullanan bir ters proxy yapılandırın.
+- Telegram bot komutları yalnızca `TELEGRAM_ALLOWED_USER_IDS` listesinde belirtilen kullanıcılar tarafından kullanılabilir. Liste boşsa bot güvenli biçimde başlamaz.
 - **Açığa Çıkmış Credentials**: `.env` dosyası **asla** version control'e commit edilmemelidir. `.gitignore` zaten konfigüre edilmiştir.
 - **API Caching**: Kur ve hava verisi 5-10 dakikalık cache'de tutulur, API sınırlarını aşmamak için.
 - **Input Validation**: Tüm giriş değerleri backend'de kontrol edilir.
-- **Rate Limiting**: Web arayüzü 3 dakikada bir portföyü otomatik günceller.
+- **Otomatik yenileme**: Web arayüzü portföyü 3 dakikada bir yeniler; bu sunucu tarafı rate limiting değildir.
 
 ## 🐛 Troubleshooting
 

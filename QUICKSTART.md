@@ -6,7 +6,7 @@
 - ✓ **Gizli bilgiler kaldırıldı** — Tüm API token'lar ve credentials `.env` dosyasından okunuyor
 - ✓ **`.env` sistemi** — `.env.example` template ile güvenli configuration
 - ✓ **`.gitignore`** — Hassas dosyalar otomatik olarak version control'den hariç tutulur
-- ✓ **Atomic JSON yazma** — Race condition'ları önlemek için dosya kilit mekanizması
+- ✓ **Atomik JSON değiştirme** — Yarım yazılmış dosya riskini azaltır; eşzamanlı güncellemeleri kilitlemez
 
 ### ⚙️ Backend Iyileştirmeleri (main.py)
 - ✓ **Input Validation** — Tüm API girdileri Pydantic ile doğrulanır
@@ -40,6 +40,8 @@
 - ✓ **botApi.py** — os.getenv() ile .env okuma
 - ✓ **bot.py** — load_dotenv() ile entegrasyun
 - ✓ **main.py** — FastAPI logging v2.0.0
+- ✓ **Dashboard/API girişi** — `USER_LOGIN` ve `USER_PASSWORD`
+- ✓ **Bot erişim listesi** — `TELEGRAM_ALLOWED_USER_IDS`
 
 ---
 
@@ -52,6 +54,8 @@ cp .env.example .env
 
 # Gerekli değerleri .env'e yaz:
 # - TELEGRAM_TOKEN
+# - TELEGRAM_ALLOWED_USER_IDS
+# - USER_LOGIN ve USER_PASSWORD
 # - OPENWEATHER_API_KEY
 # - WOL_MAC_ADDRESS
 # - etc.
@@ -65,9 +69,10 @@ pip install -r requirements.txt
 ### 2️⃣ Test
 ```bash
 # Development mode
-uvicorn main:app --host 0.0.0.0 --port 8000
+uvicorn main:app --host 127.0.0.1 --port 8000
 
-# Tarayıcıda: http://raspberrypi-ip:8000
+# Aynı cihazda: http://localhost:8000
+# Diğer cihazlardan erişim için TLS kullanan reverse proxy yapılandırın.
 ```
 
 ### 3️⃣ Production
@@ -90,7 +95,7 @@ sudo systemctl status pi-dashboard
 |-------|-------|
 | Açığa çıkmış token'lar | `.env` + `.gitignore` |
 | Negatif değer giriş | Pydantic validators |
-| Race condition (JSON) | Atomic write (temp file) |
+| Yarım JSON dosyası | Temp file + atomic replace |
 | Kur API overload | 5 dakika cache |
 | Sunucu crash | Try-catch + error logging |
 | Frontend UI donma | Error toast + timeout |
@@ -123,7 +128,6 @@ sudo systemctl status pi-dashboard
    - Gerekli değerleri yaz (TELEGRAM_TOKEN, API keys, etc.)
 
 3. **Production'da:**
-   - `DEBUG=false` (varsayılan)
    - Nginx reverse proxy önerilidir
    - HTTPS (let's encrypt) kullan
 
@@ -137,4 +141,4 @@ sudo systemctl status pi-dashboard
 
 **Version**: 2.0.0 (Professional Edition)  
 **Tarih**: 2024-06-11  
-**Status**: Raspberry Pi'ye taşınmaya hazır ✅
+**Status**: Dağıtımdan önce erişim ve TLS ayarlarını kontrol edin.

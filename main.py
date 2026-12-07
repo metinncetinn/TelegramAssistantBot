@@ -1,19 +1,41 @@
 """
 Pi Dashboard — FastAPI Backend (Professional Edition v2.0)
-Çalıştırma: uvicorn main:app --host 0.0.0.0 --port 8000
+Çalıştırma: uvicorn main:app --host 127.0.0.1 --port 8000
 """
 
-from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi import FastAPI, Depends, HTTPException, UploadFile
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, field_validator
-import json, os, datetime, uuid, requests, pytz, time, threading, hashlib, shutil, subprocess, mimetypes
-import numpy as np
+import json, os, datetime, uuid, requests, pytz, time, threading, hashlib, shutil, subprocess, mimetypes, secrets
 from dotenv import load_dotenv
+from typing import Optional
 
 load_dotenv()
 
-app = FastAPI(title="Pi Dashboard API", version="2.0.0")
+USER_LOGIN = os.getenv('USER_LOGIN', '')
+USER_PASSWORD = os.getenv('USER_PASSWORD', '')
+basic_auth = HTTPBasic(auto_error=False, realm='Pi Dashboard')
+
+def require_dashboard_auth(credentials: Optional[HTTPBasicCredentials] = Depends(basic_auth)):
+    if not USER_LOGIN or not USER_PASSWORD:
+        raise HTTPException(503, 'Dashboard kullanıcı adı veya şifresi yapılandırılmadı')
+    if credentials is None:
+        raise HTTPException(401, 'Kimlik doğrulaması gerekli', headers={'WWW-Authenticate': 'Basic'})
+    username_ok = secrets.compare_digest(credentials.username.encode('utf-8'), USER_LOGIN.encode('utf-8'))
+    password_ok = secrets.compare_digest(credentials.password.encode('utf-8'), USER_PASSWORD.encode('utf-8'))
+    if not (username_ok and password_ok):
+        raise HTTPException(401, 'Kullanıcı adı veya şifre hatalı', headers={'WWW-Authenticate': 'Basic'})
+
+app = FastAPI(
+    title="Pi Dashboard API",
+    version="2.0.0",
+    dependencies=[Depends(require_dashboard_auth)],
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 
 BASE_DIR       = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE      = os.path.join(BASE_DIR, 'wallet.json')
@@ -23,8 +45,6 @@ REMINDERS_FILE = os.path.join(BASE_DIR, 'reminders.json')
 OPENWEATHER_API_KEY = os.getenv('OPENWEATHER_API_KEY', '')
 LOCATION            = os.getenv('LOCATION', 'Konya')
 WOL_MAC_ADDRESS     = os.getenv('WOL_MAC_ADDRESS', '')
-HUGGINGFACE_TOKEN   = os.getenv('HUGGINGFACE_TOKEN', '')
-
 GALLERY_DIR = os.getenv('GALLERY_DIR', '/mnt/ssd/gallery')
 THUMB_DIR   = os.path.join(BASE_DIR, 'gallery_thumbs')
 
@@ -93,9 +113,7 @@ def save_json(path, data):
         temp_path = path + '.tmp'
         with open(temp_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        if os.path.exists(path):
-            os.remove(path)
-        os.rename(temp_path, path)
+        os.replace(temp_path, path)
     except Exception as e:
         print(f"JSON yazma hatası ({path}): {e}")
         raise HTTPException(500, f"Veri kaydetme hatası: {str(e)}")
@@ -710,29 +728,6 @@ def gallery_list(page: int = 1, limit: int = 30, type: str = 'all',
     items = list(data['items'])
     if type in ('image', 'video'):
         items = [it for it in items if it['type'] == type]
-    elif type == 'unmatched':
-        with faces_lock:
-            db = load_faces_db()
-        assigned_ids = {
-            f.get('photo_id') for f in db['faces'].values()
-            if f.get('person_id')
-        }
-        assigned_ids.update(
-            gid for gid, person_ids in db.get('photo_people', {}).items()
-            if person_ids
-        )
-        processed_ids = {
-            gid for gid, rec in db['processed'].items()
-            if gid in data['index']
-            and rec.get('mtime') == data['index'][gid]['mtime']
-            and rec.get('size') == data['index'][gid]['size']
-        }
-        items = [
-            it for it in items
-            if it['type'] == 'image'
-            and it['id'] in processed_ids
-            and it['id'] not in assigned_ids
-        ]
     sort_map = {
         'date_desc': (lambda x: x['mtime'], True),
         'date_asc':  (lambda x: x['mtime'], False),
@@ -817,16 +812,20 @@ async def gallery_upload(files: list[UploadFile]):
     results = []
     for file in files:
         try:
-            ext = os.path.splitext(file.filename)[1].lower()
+            filename = os.path.basename((file.filename or '').replace('\\', '/'))
+            if not filename or filename in {'.', '..'}:
+                results.append({'name': file.filename, 'ok': False, 'error': 'Geçersiz dosya adı'})
+                continue
+            ext = os.path.splitext(filename)[1].lower()
             if ext not in MEDIA_EXTS:
                 results.append({'name': file.filename, 'ok': False, 'error': 'Desteklenmeyen format'})
                 continue
             now = datetime.datetime.now(TZ)
             sub_dir = os.path.join(GALLERY_DIR, str(now.year), f'{now.month:02d}')
             os.makedirs(sub_dir, exist_ok=True)
-            save_path = os.path.join(sub_dir, file.filename)
+            save_path = os.path.join(sub_dir, filename)
             if os.path.exists(save_path):
-                name, ext2 = os.path.splitext(file.filename)
+                name, ext2 = os.path.splitext(filename)
                 save_path = os.path.join(sub_dir, f'{name}_{int(now.timestamp())}{ext2}')
             content = await file.read()
             with open(save_path, 'wb') as f:
@@ -864,557 +863,6 @@ def gallery_storage():
         'used_pct': round(used / total * 100, 1) if total else 0,
         'file_count': len(data['items']),
     }
-
-
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-# API — YÜZ TANIMA / KİŞİ GRUPLAMA
-# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-FACES_FILE           = os.path.join(BASE_DIR, 'faces.json')
-FACE_THUMB_DIR       = os.path.join(BASE_DIR, 'face_thumbs')
-FACE_MATCH_THRESHOLD = float(os.getenv('FACE_MATCH_THRESHOLD', '0.50'))
-FACE_DETECTION_MODEL = os.getenv('FACE_DETECTION_MODEL', 'cnn')
-FACE_SCAN_MAX_DIM    = 1200   # yüz taraması için resmi bu boyuta küçült (Pi'de hız için)
-FACE_BATCH_SIZE      = 15     # her tarama döngüsünde işlenecek maksimum yeni fotoğraf
-FACE_SCAN_INTERVAL   = 30     # saniye — yeni fotoğraf bu aralıkla kontrol edilir
-
-faces_lock = threading.Lock()
-face_scan_run_lock = threading.Lock()
-face_rescan_state_lock = threading.Lock()
-face_rescan_state = {
-    'active': False, 'processed': 0, 'total': 0, 'error': '',
-}
-
-def load_faces_db():
-    db = load_json(FACES_FILE, {'processed': {}, 'faces': {}, 'people': {}})
-    db.setdefault('photo_people', {})
-    return db
-
-def save_faces_db(db):
-    save_json(FACES_FILE, db)
-
-def _face_distance(a, b):
-    return float(np.linalg.norm(np.array(a) - np.array(b)))
-
-def _find_previous_face(encoding, previous_faces):
-    """Re-match a face on a re-scan so manual decisions survive file changes."""
-    best_face, best_dist = None, None
-    for face in previous_faces:
-        if not face.get('ignored') and not face.get('manual'):
-            continue
-        dist = _face_distance(face['encoding'], encoding)
-        if best_dist is None or dist < best_dist:
-            best_face, best_dist = face, dist
-    return best_face if best_dist is not None and best_dist < 0.6 else None
-
-def _find_best_person(encoding, people):
-    """Verilen yüz encoding'ine en yakın kişiyi bulur (eşik altındaysa)."""
-    best_pid, best_dist = None, None
-    for pid, p in people.items():
-        if not p.get('centroid'): continue
-        dist = _face_distance(p['centroid'], encoding)
-        if best_dist is None or dist < best_dist:
-            best_dist, best_pid = dist, pid
-    if best_pid is not None and best_dist < FACE_MATCH_THRESHOLD:
-        return best_pid, best_dist
-    return None, None
-
-def _next_person_name(people):
-    n = 1
-    existing = {p['name'] for p in people.values()}
-    while f'Kişi {n}' in existing:
-        n += 1
-    return f'Kişi {n}'
-
-def _load_image_for_faces(full_path):
-    """HEIC dahil her formatı okuyup küçültülmüş RGB numpy array olarak döndürür.
-    scale: küçültme oranı — bbox'ları orijinal boyuta geri çevirmek için saklanır."""
-    from PIL import Image
-    img = Image.open(full_path).convert('RGB')
-    scale = 1.0
-    if max(img.size) > FACE_SCAN_MAX_DIM:
-        scale = FACE_SCAN_MAX_DIM / max(img.size)
-        img = img.resize((max(1, int(img.size[0]*scale)), max(1, int(img.size[1]*scale))))
-    return np.array(img), scale
-
-def _recompute_person_centroid(db, pid, remove_empty=True):
-    """Bir kişinin merkez vektörünü, ona atanmış tüm yüzlerin ortalaması olarak yeniden hesaplar.
-    Hiç yüzü kalmadıysa kişiyi tamamen siler."""
-    encs = [np.array(f['encoding']) for f in db['faces'].values() if f.get('person_id') == pid]
-    if not encs:
-        if remove_empty:
-            db['people'].pop(pid, None)
-        elif pid in db['people']:
-            db['people'][pid]['count'] = 0
-            db['people'][pid]['cover_face_id'] = None
-        return
-    db['people'][pid]['centroid'] = np.mean(encs, axis=0).tolist()
-    db['people'][pid]['count']    = len(encs)
-    valid_ids = [fid for fid, f in db['faces'].items() if f.get('person_id') == pid]
-    if db['people'][pid].get('cover_face_id') not in valid_ids:
-        db['people'][pid]['cover_face_id'] = valid_ids[0] if valid_ids else None
-
-def _remove_photo_faces(db, gid, recompute=True):
-    affected = set()
-    for fid, face in list(db['faces'].items()):
-        if face.get('photo_id') != gid:
-            continue
-        if face.get('person_id'):
-            affected.add(face['person_id'])
-        db['faces'].pop(fid, None)
-    if recompute:
-        for pid in affected:
-            if pid in db['people']:
-                _recompute_person_centroid(db, pid)
-
-def _cleanup_faces_db(db, active_gids):
-    """Galeriden silinen dosyaların yüz ve işlenme kayıtlarını temizler."""
-    changed = False
-    for gid in list(db['processed']):
-        if gid not in active_gids:
-            db['processed'].pop(gid, None)
-            changed = True
-    for gid in {f.get('photo_id') for f in db['faces'].values()} - active_gids:
-        _remove_photo_faces(db, gid)
-        changed = True
-    for gid in list(db.get('photo_people', {})):
-        if gid not in active_gids:
-            db['photo_people'].pop(gid, None)
-            changed = True
-    return changed
-
-def process_new_faces(limit=FACE_BATCH_SIZE, only_gid=None, force=False, rebuild_people=False):
-    """Galerideki henüz taranmamış fotoğrafları yüz tanımadan geçirir.
-    En yeni fotoğraflar önce işlenir, böylece az önce yüklenen fotoğraflar
-    bekleyen eski fotoğraf yığınının arkasında kalmadan kısa sürede gruplanır."""
-    try:
-        import face_recognition
-    except ImportError:
-        print('⚠ Yüz taraması devre dışı: face_recognition kurulu değil')
-        return 0
-
-    data  = scan_gallery()
-    all_image_items = [it for it in data['items'] if it['type'] == 'image']
-    items = [it for it in all_image_items if only_gid is None or it['id'] == only_gid]
-
-    active_gids = {it['id'] for it in all_image_items}
-    with faces_lock:
-        db = load_faces_db()
-        changed = _cleanup_faces_db(db, active_gids)
-        if changed:
-            save_faces_db(db)
-
-    processed_count = 0
-    for it in items:
-        if limit is not None and processed_count >= limit:
-            break
-        gid = it['id']
-        rec = db['processed'].get(gid)
-        if not force and rec and rec.get('mtime') == it['mtime'] and rec.get('size') == it['size']:
-            continue
-
-        full = os.path.join(GALLERY_DIR, it['rel'])
-        face_ids = []
-        try:
-            arr, scale = _load_image_for_faces(full)
-            locations = face_recognition.face_locations(arr, model=FACE_DETECTION_MODEL)
-            encodings = face_recognition.face_encodings(arr, known_face_locations=locations)
-
-            with faces_lock:
-                db = load_faces_db()
-                previous_faces = [
-                    f.copy() for f in db['faces'].values()
-                    if f.get('photo_id') == gid
-                ]
-                _remove_photo_faces(db, gid, recompute=not rebuild_people)
-                for loc, enc in zip(locations, encodings):
-                    enc_list = enc.tolist()
-                    previous = _find_previous_face(enc_list, previous_faces)
-                    ignored = bool(previous and previous.get('ignored'))
-                    manual_pid = (
-                        previous.get('person_id')
-                        if previous and previous.get('manual')
-                        and previous.get('person_id') in db['people']
-                        else None
-                    )
-                    pid = manual_pid
-                    if ignored:
-                        pid = None
-                    elif pid is None:
-                        pid, _ = _find_best_person(enc_list, db['people'])
-                    if pid is None and not ignored:
-                        pid = str(uuid.uuid4())[:8]
-                        db['people'][pid] = {
-                            'name': _next_person_name(db['people']),
-                            'centroid': enc_list, 'count': 1, 'cover_face_id': None,
-                        }
-                    elif pid is not None and not manual_pid and not rebuild_people:
-                        p = db['people'][pid]
-                        c, n = np.array(p['centroid']), p['count']
-                        p['centroid'] = (((c * n) + np.array(enc_list)) / (n + 1)).tolist()
-                        p['count']    = n + 1
-
-                    face_id = str(uuid.uuid4())[:12]
-                    db['faces'][face_id] = {
-                        'photo_id': gid, 'person_id': pid,
-                        'bbox': list(loc), 'scale': scale,
-                        'manual': bool(previous and previous.get('manual')),
-                        'ignored': ignored, 'encoding': enc_list,
-                    }
-                    if pid and not db['people'][pid]['cover_face_id']:
-                        db['people'][pid]['cover_face_id'] = face_id
-                    face_ids.append(face_id)
-                if not rebuild_people:
-                    for pid in {f.get('person_id') for f in db['faces'].values()
-                                if f.get('photo_id') == gid and f.get('manual') and f.get('person_id')}:
-                        if pid in db['people']:
-                            _recompute_person_centroid(db, pid)
-                db['processed'][gid] = {
-                    'mtime': it['mtime'], 'size': it['size'], 'faces': face_ids,
-                }
-                save_faces_db(db)
-            processed_count += 1
-            if rebuild_people:
-                with face_rescan_state_lock:
-                    face_rescan_state['processed'] = processed_count
-        except Exception as e:
-            print(f"Yüz tanıma hatası ({it['name']}): {e}; tekrar denenecek")
-
-    if rebuild_people:
-        with faces_lock:
-            db = load_faces_db()
-            for pid in db['people']:
-                _recompute_person_centroid(db, pid, remove_empty=False)
-            save_faces_db(db)
-
-    if processed_count > 0:
-        print(f"✓ Yüz taraması: {processed_count} fotoğraf işlendi")
-
-    return processed_count
-
-
-def _face_scan_thread():
-    while True:
-        try:
-            with face_scan_run_lock:
-                process_new_faces()
-        except Exception as e:
-            print(f"Yüz tarama thread hatası: {e}")
-        time.sleep(FACE_SCAN_INTERVAL)
-
-threading.Thread(target=_face_scan_thread, daemon=True).start()
-
-
-def _run_full_face_rescan():
-    try:
-        with face_scan_run_lock:
-            process_new_faces(limit=None, force=True, rebuild_people=True)
-    except Exception as e:
-        print(f"Toplu yüz tarama hatası: {e}")
-        with face_rescan_state_lock:
-            face_rescan_state['error'] = str(e)
-    finally:
-        with face_rescan_state_lock:
-            face_rescan_state['active'] = False
-
-
-@app.get('/api/faces/status')
-def faces_status():
-    data = scan_gallery()
-    total_images = len([it for it in data['items'] if it['type'] == 'image'])
-    try:
-        import face_recognition  # noqa: F401
-        enabled = True
-    except ImportError:
-        enabled = False
-    with faces_lock:
-        db = load_faces_db()
-        image_index = {it['id']: it for it in data['items'] if it['type'] == 'image'}
-        _cleanup_faces_db(db, set(image_index))
-        processed = sum(
-            1 for gid, rec in db['processed'].items()
-            if gid in image_index
-            and rec.get('mtime') == image_index[gid]['mtime']
-            and rec.get('size') == image_index[gid]['size']
-        )
-    return {
-        'total_images': total_images,
-        'processed': processed,
-        'pending': max(0, total_images - processed),
-        'people_count': len([p for p in db['people'].values() if p.get('count', 0) > 0]),
-        'enabled': enabled,
-        'rescan_active': face_rescan_state['active'],
-        'rescan_processed': face_rescan_state['processed'],
-        'rescan_total': face_rescan_state['total'],
-        'rescan_error': face_rescan_state['error'],
-    }
-
-
-@app.get('/api/faces/people')
-def faces_people():
-    with faces_lock:
-        db = load_faces_db()
-    people = []
-    for pid, p in db['people'].items():
-        if p.get('count', 0) <= 0: continue
-        people.append({
-            'id': pid, 'name': p['name'],
-            'count': p['count'], 'cover_face_id': p.get('cover_face_id'),
-        })
-    people.sort(key=lambda x: x['name'].casefold())
-    return {'people': people}
-
-
-class RenamePersonReq(BaseModel):
-    name: str
-
-@app.post('/api/faces/people/{pid}/rename')
-def faces_rename_person(pid: str, req: RenamePersonReq):
-    name = req.name.strip()
-    if not name: raise HTTPException(400, 'İsim boş olamaz')
-    with faces_lock:
-        db = load_faces_db()
-        if pid not in db['people']: raise HTTPException(404, 'Kişi bulunamadı')
-        db['people'][pid]['name'] = name
-        save_faces_db(db)
-    return {'ok': True}
-
-
-@app.delete('/api/faces/people/{pid}')
-def faces_delete_person(pid: str):
-    """Kişiyi siler, yüzleri 'etiketsiz' bırakır (encoding korunur, tekrar gruplanabilir)."""
-    with faces_lock:
-        db = load_faces_db()
-        if pid not in db['people']: raise HTTPException(404, 'Kişi bulunamadı')
-        for f in db['faces'].values():
-            if f.get('person_id') == pid:
-                f['person_id'] = None
-        for gid, person_ids in list(db.get('photo_people', {}).items()):
-            db['photo_people'][gid] = [item for item in person_ids if item != pid]
-            if not db['photo_people'][gid]:
-                db['photo_people'].pop(gid, None)
-        db['people'].pop(pid, None)
-        save_faces_db(db)
-    return {'ok': True}
-
-
-@app.get('/api/faces/people/{pid}/photos')
-def faces_person_photos(pid: str, page: int = 1, limit: int = 30):
-    with faces_lock:
-        db = load_faces_db()
-    if pid not in db['people']:
-        raise HTTPException(404, 'Kişi bulunamadı')
-
-    photo_ids, seen = [], set()
-    for f in db['faces'].values():
-        if f.get('person_id') == pid and f['photo_id'] not in seen:
-            seen.add(f['photo_id']); photo_ids.append(f['photo_id'])
-    for gid, person_ids in db.get('photo_people', {}).items():
-        if pid in person_ids and gid not in seen:
-            seen.add(gid); photo_ids.append(gid)
-
-    gdata = scan_gallery()
-    items = [gdata['index'][gid] for gid in photo_ids if gid in gdata['index']]
-    items.sort(key=lambda x: x['mtime'], reverse=True)
-
-    if page < 1: page = 1
-    if limit < 1: limit = 1
-    total = len(items)
-    pages = max(1, (total + limit - 1) // limit)
-    start = (page - 1) * limit
-    out = []
-    for it in items[start:start + limit]:
-        dt = datetime.datetime.fromtimestamp(it['mtime'], TZ)
-        out.append({
-            'id': it['id'], 'type': it['type'], 'name': it['name'],
-            'size': it['size'], 'date': dt.strftime('%d.%m.%Y %H:%M'),
-        })
-    return {'items': out, 'total': total, 'page': page, 'pages': pages}
-
-
-@app.get('/api/faces/photo/{gid}')
-def faces_in_photo(gid: str):
-    """Belirli bir fotoğraftaki tüm yüzleri ve atandıkları kişiyi döndürür
-    (galeri lightbox'ında düzeltme arayüzü için)."""
-    with faces_lock:
-        db = load_faces_db()
-    result = []
-    for fid, f in db['faces'].items():
-        if f['photo_id'] == gid:
-            person = db['people'].get(f.get('person_id'), {}) if f.get('person_id') else {}
-            result.append({
-                'face_id': fid,
-                'person_id': f.get('person_id'),
-                'ignored': bool(f.get('ignored')),
-                'person_name': 'Yüz değil / görmezden gelindi' if f.get('ignored')
-                    else person.get('name', 'Etiketsiz'),
-            })
-    links = [
-        {'person_id': pid, 'person_name': db['people'][pid]['name']}
-        for pid in db.get('photo_people', {}).get(gid, [])
-        if pid in db['people']
-    ]
-    return {'faces': result, 'links': links}
-
-
-class PhotoPersonLinkReq(BaseModel):
-    person_id: str
-
-@app.post('/api/faces/photo/{gid}/link')
-def faces_link_photo(gid: str, req: PhotoPersonLinkReq):
-    """Links a photo to a person without adding any face encoding."""
-    item = scan_gallery()['index'].get(gid)
-    if not item:
-        raise HTTPException(404, 'Fotoğraf bulunamadı')
-    with faces_lock:
-        db = load_faces_db()
-        if req.person_id not in db['people']:
-            raise HTTPException(404, 'Kişi bulunamadı')
-        links = db.setdefault('photo_people', {}).setdefault(gid, [])
-        if req.person_id not in links:
-            links.append(req.person_id)
-        save_faces_db(db)
-    return {'ok': True}
-
-
-@app.delete('/api/faces/photo/{gid}/link/{pid}')
-def faces_unlink_photo(gid: str, pid: str):
-    with faces_lock:
-        db = load_faces_db()
-        links = db.setdefault('photo_people', {}).get(gid, [])
-        if pid in links:
-            links.remove(pid)
-        if not links:
-            db['photo_people'].pop(gid, None)
-        save_faces_db(db)
-    return {'ok': True}
-
-
-@app.post('/api/faces/photo/{gid}/rescan')
-def faces_rescan_photo(gid: str):
-    """Immediately re-runs face detection for one gallery image."""
-    item = scan_gallery()['index'].get(gid)
-    if not item or item.get('type') != 'image':
-        raise HTTPException(404, 'Fotoğraf bulunamadı')
-    with face_scan_run_lock:
-        processed = process_new_faces(limit=1, only_gid=gid, force=True)
-    return {'ok': True, 'processed': processed}
-
-
-@app.post('/api/faces/rescan-all')
-def faces_rescan_all():
-    data = scan_gallery()
-    total = sum(1 for it in data['items'] if it['type'] == 'image')
-    with face_rescan_state_lock:
-        if face_rescan_state['active']:
-            raise HTTPException(409, 'Toplu yüz taraması zaten çalışıyor')
-        face_rescan_state.update({
-            'active': True, 'processed': 0, 'total': total, 'error': '',
-        })
-    threading.Thread(target=_run_full_face_rescan, daemon=True).start()
-    return {'ok': True, 'total': total}
-
-
-@app.get('/api/faces/thumb/{face_id}')
-def faces_thumb(face_id: str):
-    with faces_lock:
-        db = load_faces_db()
-    f = db['faces'].get(face_id)
-    if not f: raise HTTPException(404, 'Yüz bulunamadı')
-
-    item = scan_gallery()['index'].get(f['photo_id'])
-    if not item: raise HTTPException(404, 'Fotoğraf bulunamadı')
-    full = os.path.join(GALLERY_DIR, item['rel'])
-
-    os.makedirs(FACE_THUMB_DIR, exist_ok=True)
-    thumb_path = os.path.join(FACE_THUMB_DIR, face_id + '.jpg')
-    if not os.path.exists(thumb_path):
-        try:
-            from PIL import Image
-            img = Image.open(full).convert('RGB')
-            scale = f.get('scale', 1.0)
-            if scale != 1.0:
-                img = img.resize((max(1, int(img.size[0]*scale)), max(1, int(img.size[1]*scale))))
-            top, right, bottom, left = f['bbox']
-            w, h = right - left, bottom - top
-            pad_x, pad_y = int(w * 0.3), int(h * 0.3)
-            box = (
-                max(0, left - pad_x), max(0, top - pad_y),
-                min(img.size[0], right + pad_x), min(img.size[1], bottom + pad_y),
-            )
-            crop = img.crop(box)
-            crop.thumbnail((300, 300))
-            crop.save(thumb_path, 'JPEG', quality=85)
-        except Exception as e:
-            raise HTTPException(500, f'Yüz önizleme oluşturulamadı: {e}')
-    return FileResponse(thumb_path, media_type='image/jpeg')
-
-
-class FaceReassignReq(BaseModel):
-    face_ids: list[str]
-    person_id: str = ''
-    new_name: str = ''
-
-@app.post('/api/faces/reassign')
-def faces_reassign(req: FaceReassignReq):
-    """Seçilen yüzleri mevcut bir kişiye ya da yeni oluşturulan bir kişiye taşır.
-    Kaynak ve hedef kişilerin merkez vektörü yeniden hesaplanır."""
-    if not req.face_ids:
-        raise HTTPException(400, 'Yüz seçilmedi')
-    with faces_lock:
-        db = load_faces_db()
-        face_ids = list(dict.fromkeys(fid for fid in req.face_ids if fid in db['faces']))
-        if not face_ids:
-            raise HTTPException(404, 'Geçerli yüz bulunamadı')
-
-        target_pid = req.person_id.strip()
-        if not target_pid:
-            name = req.new_name.strip() or _next_person_name(db['people'])
-            target_pid = str(uuid.uuid4())[:8]
-            db['people'][target_pid] = {'name': name, 'centroid': None, 'count': 0, 'cover_face_id': None}
-        elif target_pid not in db['people']:
-            raise HTTPException(404, 'Hedef kişi bulunamadı')
-
-        affected_pids = {target_pid}
-        for fid in face_ids:
-            f = db['faces'][fid]
-            old_pid = f.get('person_id')
-            if old_pid: affected_pids.add(old_pid)
-            f['person_id'] = target_pid
-            f['manual'] = True
-            f['ignored'] = False
-
-        for pid in list(affected_pids):
-            if pid in db['people']:
-                _recompute_person_centroid(db, pid)
-
-        save_faces_db(db)
-    return {'ok': True, 'person_id': target_pid}
-
-
-@app.post('/api/faces/ignore')
-def faces_ignore(req: FaceReassignReq):
-    """Marks selected detections as non-person faces and removes their grouping."""
-    if not req.face_ids:
-        raise HTTPException(400, 'Yüz seçilmedi')
-    with faces_lock:
-        db = load_faces_db()
-        face_ids = list(dict.fromkeys(fid for fid in req.face_ids if fid in db['faces']))
-        if not face_ids:
-            raise HTTPException(404, 'Geçerli yüz bulunamadı')
-        affected_pids = set()
-        for fid in face_ids:
-            face = db['faces'][fid]
-            if face.get('person_id'):
-                affected_pids.add(face['person_id'])
-            face['person_id'] = None
-            face['manual'] = True
-            face['ignored'] = True
-        for pid in affected_pids:
-            if pid in db['people']:
-                _recompute_person_centroid(db, pid)
-        save_faces_db(db)
-    return {'ok': True}
 
 
 # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

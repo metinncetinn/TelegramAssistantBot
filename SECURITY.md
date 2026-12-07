@@ -2,27 +2,28 @@
 
 ## Yapılan Güvenlik Iyileştirmeleri
 
-### 1. **Credential Management** ✅
-- ❌ **Eski**: Hardcoded credentials (botApi.py'de açık token'lar)
-- ✅ **Yeni**: Environment variables (.env dosyası)
+### 1. **Credential Management**
+- Dashboard/API routes require HTTP Basic credentials from `USER_LOGIN` and `USER_PASSWORD`.
+- Telegram bot commands are restricted to `TELEGRAM_ALLOWED_USER_IDS`; an empty allowlist prevents startup. ✅
+- Secrets and dashboard credentials are read from environment variables (`.env` locally).
   ```python
   # ESKI (GÜVENLI DEĞIL)
-  TELEGRAM_TOKEN = '8246028848:AAEdIGDFP6i1nGkGG1rt...'
+  TELEGRAM_TOKEN = '<redacted>'
   
   # YENİ (GÜVENLI)
   from dotenv import load_dotenv
   TELEGRAM_TOKEN = os.getenv('TELEGRAM_TOKEN', '')
   ```
 
-### 2. **Data Integrity** ✅
-- ❌ **Eski**: Doğrudan JSON yazma (crash sırasında veri kayıp riski)
-- ✅ **Yeni**: Atomic file operations (temp file → rename)
+### 2. **Data Integrity**
+- JSON files are written through a temporary file and replaced atomically.
+- This does not serialize concurrent read-modify-write operations; use a database or locking before multi-user production use.
   ```python
   def save_json(path, data):
       temp_path = path + '.tmp'
       with open(temp_path, 'w') as f:
           json.dump(data, f)
-      os.rename(temp_path, path)  # Atomic
+      os.replace(temp_path, path)  # Atomic replacement
   ```
 
 ### 3. **Input Validation** ✅
@@ -61,9 +62,8 @@
       raise HTTPException(500, f'Hata: {str(e)}')
   ```
 
-### 5. **API Performance & Rate Limiting** ✅
-- ❌ **Eski**: Her istek için yeni API call
-- ✅ **Yeni**: Caching + TTL
+### 5. **API Caching**
+- Caching reduces repeated upstream API calls. It is not request rate limiting or DDoS protection.
   ```python
   rate_cache = Cache(ttl_seconds=300)  # 5 min
   
@@ -82,7 +82,9 @@
 
 - [ ] `.env` dosyası oluşturuldu ve tüm değerler dolduruldu
 - [ ] `.env` dosyası `.gitignore`'da ve hiç commit edilmedi
-- [ ] `DEBUG=false` ayarlandı
+- [ ] `USER_LOGIN` ve güçlü, benzersiz `USER_PASSWORD` ayarlandı
+- [ ] `TELEGRAM_ALLOWED_USER_IDS` yalnızca yetkili kullanıcıları içeriyor
+- [ ] Dashboard'a dış ağdan erişilecekse TLS reverse proxy ayarlandı
 - [ ] TELEGRAM_TOKEN geçerli ve aktif
 - [ ] OPENWEATHER_API_KEY geçerli
 - [ ] WOL_MAC_ADDRESS doğru format (AA:BB:CC:DD:EE:FF)
@@ -91,7 +93,7 @@
 - [ ] `uvicorn main:app` localhost'ta test edildi
 - [ ] Systemd service dosyası oluşturuldu
 - [ ] Port 8000 açık / firewall kuralı yapılandırıldı
-- [ ] Nginx reverse proxy yapılandırıldı (opsiyonel)
+- [ ] Dış ağ erişimi varsa TLS reverse proxy yapılandırıldı
 
 ### Continuous Operations
 
@@ -109,15 +111,14 @@ pip install -r requirements.txt --upgrade  # Bağımlılık güncellemeleri
 
 ---
 
-## 🚨 Common Vulnerabilities (Giderildi)
+## 🚨 Security Considerations
 
 | Zafiyet | Risk | Çözüm |
 |---------|------|-------|
-| Hardcoded secrets | API abuse, account takeover | .env + .gitignore |
-| SQL injection | Database compromise | Pydantic validation |
-| Race conditions | Data loss | Atomic file writes |
-| Denial of Service | Server crash | Caching + timeout |
-| Information leak | Sensitive data exposure | Error message filtering |
+| Unauthenticated dashboard/API | Unauthorized access | HTTP Basic authentication; require TLS outside a trusted local network |
+| Unrestricted Telegram commands | Unauthorized bot actions | `TELEGRAM_ALLOWED_USER_IDS` allowlist |
+| Concurrent JSON updates | Lost updates | Not fully prevented; use a database or locking |
+| Excessive upstream/API requests | Resource exhaustion | Caching helps but is not a rate limiter |
 
 ---
 
@@ -208,7 +209,7 @@ location / {
 
 3. **Monitoring**:
    - Telegram logs'da alışılmadık aktivite var mı kontrol et
-   - API rate limiting'i kontrol et
+   - Unexpected API activity and logs'ları kontrol et
 
 ---
 
@@ -223,4 +224,4 @@ location / {
 
 **Version**: 2.0.0  
 **Last Updated**: 2024-06-11  
-**Status**: Production Ready ✅
+**Status**: Güvenlik kontrol listesi; tek başına güvenlik sertifikası değildir.

@@ -5,13 +5,15 @@ import datetime
 import pytz
 from dotenv import load_dotenv
 from telegram import Update
-from telegram.ext import Application, CommandHandler, ContextTypes
+from telegram.ext import Application, CommandHandler, ContextTypes, filters
 from apscheduler.schedulers.background import BackgroundScheduler
 import asyncio
 import signal
 import sys
 import socket
 import uuid
+import os
+import math
 from botApi import *
 
 load_dotenv()
@@ -255,6 +257,9 @@ async def add_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         currency_input = context.args[0].lower()
         amount         = float(context.args[1])
+        if not math.isfinite(amount) or amount <= 0 or amount > 999_999_999:
+            await update.message.reply_text("❌ Miktar 0'dan büyük ve 999.999.999'dan küçük olmalı.")
+            return
         currency       = None
 
         for main_currency, aliases in CURRENCY_ALIASES.items():
@@ -304,6 +309,9 @@ async def remove_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         currency_input = context.args[0].lower()
         amount         = float(context.args[1])
+        if not math.isfinite(amount) or amount <= 0 or amount > 999_999_999:
+            await update.message.reply_text("❌ Miktar 0'dan büyük ve 999.999.999'dan küçük olmalı.")
+            return
         currency       = None
 
         for main_currency, aliases in CURRENCY_ALIASES.items():
@@ -838,18 +846,27 @@ def main():
     global app, scheduler
     print("🚀 Finansal Bot başlatılıyor...")
 
+    allowed_user_ids = {
+        int(user_id.strip())
+        for user_id in os.getenv('TELEGRAM_ALLOWED_USER_IDS', '').split(',')
+        if user_id.strip()
+    }
+    if not allowed_user_ids:
+        raise RuntimeError('TELEGRAM_ALLOWED_USER_IDS ayarlanmalı; bot komutları kilitli')
+
     app = Application.builder().token(TELEGRAM_TOKEN).build()
-    app.add_handler(CommandHandler("add",      add_command))
-    app.add_handler(CommandHandler("remove",   remove_command))
-    app.add_handler(CommandHandler("durum",    status_command))
-    app.add_handler(CommandHandler("gun",      day_command))
-    app.add_handler(CommandHandler("pc",       pc_command))
-    app.add_handler(CommandHandler("olustur",  olustur_command))
-    app.add_handler(CommandHandler("sistem",   sistem_command))
-    app.add_handler(CommandHandler("hava",     weather_command))
-    app.add_handler(CommandHandler("help",     help_command))
-    app.add_handler(CommandHandler("test",     test_command))
-    app.add_handler(CommandHandler("hatırlat", hatırlat_command))
+    allowed_users = filters.User(user_id=allowed_user_ids)
+    app.add_handler(CommandHandler("add",      add_command,      filters=allowed_users))
+    app.add_handler(CommandHandler("remove",   remove_command,   filters=allowed_users))
+    app.add_handler(CommandHandler("durum",    status_command,   filters=allowed_users))
+    app.add_handler(CommandHandler("gun",      day_command,      filters=allowed_users))
+    app.add_handler(CommandHandler("pc",       pc_command,       filters=allowed_users))
+    app.add_handler(CommandHandler("olustur",  olustur_command,  filters=allowed_users))
+    app.add_handler(CommandHandler("sistem",   sistem_command,   filters=allowed_users))
+    app.add_handler(CommandHandler("hava",     weather_command,  filters=allowed_users))
+    app.add_handler(CommandHandler("help",     help_command,     filters=allowed_users))
+    app.add_handler(CommandHandler("test",     test_command,     filters=allowed_users))
+    app.add_handler(CommandHandler("hatırlat", hatırlat_command, filters=allowed_users))
 
     scheduler = BackgroundScheduler(timezone='Europe/Istanbul')
     scheduler.add_job(save_daily_rates,     'cron',     hour=20,   minute=0)
